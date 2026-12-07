@@ -1,0 +1,191 @@
+<?xml version="1.0"?>
+<!-- Doug's DIY mobile robot, first model (Session 6).
+     All sizes are in metres. Values marked MEASURE are placeholders:
+     change them once the motors, wheels and LiDAR arrive. -->
+<robot name="doug_robot" xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <!-- ===== Sizes (edit these) ===== -->
+  <xacro:property name="plate_x" value="0.25"/>    <!-- base plate length, MEASURE -->
+  <xacro:property name="plate_y" value="0.20"/>    <!-- base plate width, MEASURE -->
+  <xacro:property name="plate_z" value="0.006"/>   <!-- two 3 mm ply sheets glued -->
+  <xacro:property name="plate_h" value="0.025"/>   <!-- plate centre above wheel axle, MEASURE -->
+
+  <xacro:property name="wheel_r" value="0.0325"/>  <!-- 65 mm wheel, MEASURE -->
+  <xacro:property name="wheel_w" value="0.027"/>   <!-- wheel width, MEASURE -->
+  <xacro:property name="wheel_sep" value="0.23"/>  <!-- wheel centre to wheel centre, MEASURE -->
+
+  <xacro:property name="caster_r" value="0.00635"/> <!-- 1/2 inch ball -->
+  <xacro:property name="caster_x" value="0.10"/>    <!-- casters front and back, MEASURE -->
+
+  <xacro:property name="lidar_r" value="0.028"/>   <!-- RPLIDAR C1, about 56 mm across -->
+  <xacro:property name="lidar_h" value="0.041"/>
+  <xacro:property name="lidar_z" value="0.20"/>    <!-- LiDAR centre above axle, MEASURE -->
+
+  <!-- ===== Colours ===== -->
+  <material name="wood"><color rgba="0.85 0.72 0.50 1"/></material>
+  <material name="black"><color rgba="0.1 0.1 0.1 1"/></material>
+  <material name="grey"><color rgba="0.5 0.5 0.5 1"/></material>
+  <material name="green"><color rgba="0.1 0.6 0.2 1"/></material>
+  <material name="red"><color rgba="0.8 0.1 0.1 1"/></material>
+
+  <!-- ===== Inertia helpers (rough, needed later for Gazebo) ===== -->
+  <xacro:macro name="box_inertia" params="m x y z">
+    <inertial>
+      <mass value="${m}"/>
+      <inertia ixx="${m*(y*y+z*z)/12}" ixy="0" ixz="0"
+               iyy="${m*(x*x+z*z)/12}" iyz="0" izz="${m*(x*x+y*y)/12}"/>
+    </inertial>
+  </xacro:macro>
+  <xacro:macro name="cyl_inertia" params="m r h">
+    <inertial>
+      <mass value="${m}"/>
+      <inertia ixx="${m*(3*r*r+h*h)/12}" ixy="0" ixz="0"
+               iyy="${m*(3*r*r+h*h)/12}" iyz="0" izz="${m*r*r/2}"/>
+    </inertial>
+  </xacro:macro>
+
+  <!-- ===== base_footprint: on the floor, under the wheel axle ===== -->
+  <link name="base_footprint"/>
+
+  <!-- ===== base_link: centre of the wheel axle (ROS convention) ===== -->
+  <link name="base_link"/>
+  <joint name="base_footprint_joint" type="fixed">
+    <parent link="base_footprint"/>
+    <child link="base_link"/>
+    <origin xyz="0 0 ${wheel_r}" rpy="0 0 0"/>
+  </joint>
+
+  <!-- ===== Chassis plate ===== -->
+  <link name="chassis">
+    <visual>
+      <geometry><box size="${plate_x} ${plate_y} ${plate_z}"/></geometry>
+      <material name="wood"/>
+    </visual>
+    <collision>
+      <geometry><box size="${plate_x} ${plate_y} ${plate_z}"/></geometry>
+    </collision>
+    <xacro:box_inertia m="0.3" x="${plate_x}" y="${plate_y}" z="${plate_z}"/>
+  </link>
+  <joint name="chassis_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="chassis"/>
+    <origin xyz="0 0 ${plate_h}" rpy="0 0 0"/>
+  </joint>
+
+  <!-- ===== Drive wheels (continuous joints spin about y) ===== -->
+  <xacro:macro name="wheel" params="side y">
+    <link name="${side}_wheel">
+      <visual>
+        <origin xyz="0 0 0" rpy="${pi/2} 0 0"/>
+        <geometry><cylinder radius="${wheel_r}" length="${wheel_w}"/></geometry>
+        <material name="black"/>
+      </visual>
+      <collision>
+        <origin xyz="0 0 0" rpy="${pi/2} 0 0"/>
+        <geometry><cylinder radius="${wheel_r}" length="${wheel_w}"/></geometry>
+      </collision>
+      <xacro:cyl_inertia m="0.05" r="${wheel_r}" h="${wheel_w}"/>
+    </link>
+    <joint name="${side}_wheel_joint" type="continuous">
+      <parent link="base_link"/>
+      <child link="${side}_wheel"/>
+      <origin xyz="0 ${y} 0" rpy="0 0 0"/>
+      <axis xyz="0 1 0"/>
+    </joint>
+  </xacro:macro>
+  <xacro:wheel side="left" y="${wheel_sep/2}"/>
+  <xacro:wheel side="right" y="${-wheel_sep/2}"/>
+
+  <!-- ===== Ball casters, front and back (ball touches the floor) ===== -->
+  <xacro:macro name="caster" params="name x">
+    <link name="${name}_caster">
+      <visual>
+        <geometry><sphere radius="${caster_r}"/></geometry>
+        <material name="grey"/>
+      </visual>
+      <collision>
+        <geometry><sphere radius="${caster_r}"/></geometry>
+      </collision>
+      <xacro:box_inertia m="0.01" x="0.01" y="0.01" z="0.01"/>
+    </link>
+    <joint name="${name}_caster_joint" type="fixed">
+      <parent link="base_link"/>
+      <child link="${name}_caster"/>
+      <origin xyz="${x} 0 ${-wheel_r + caster_r}" rpy="0 0 0"/>
+    </joint>
+  </xacro:macro>
+  <xacro:caster name="front" x="${caster_x}"/>
+  <xacro:caster name="rear" x="${-caster_x}"/>
+
+  <!-- ===== Battery (TalentCell, about 140 x 75 x 25 mm), kept low and central ===== -->
+  <link name="battery">
+    <visual>
+      <geometry><box size="0.14 0.075 0.025"/></geometry>
+      <material name="black"/>
+    </visual>
+    <xacro:box_inertia m="0.45" x="0.14" y="0.075" z="0.025"/>
+  </link>
+  <joint name="battery_joint" type="fixed">
+    <parent link="chassis"/>
+    <child link="battery"/>
+    <origin xyz="-0.04 0 ${plate_z/2 + 0.0125}" rpy="0 0 0"/>
+  </joint>
+
+  <!-- ===== Raspberry Pi 5 (85 x 56 mm) on standoffs ===== -->
+  <link name="pi">
+    <visual>
+      <geometry><box size="0.085 0.056 0.02"/></geometry>
+      <material name="green"/>
+    </visual>
+    <xacro:box_inertia m="0.05" x="0.085" y="0.056" z="0.02"/>
+  </link>
+  <joint name="pi_joint" type="fixed">
+    <parent link="chassis"/>
+    <child link="pi"/>
+    <origin xyz="-0.06 0 ${plate_z/2 + 0.045}" rpy="0 0 0"/>
+  </joint>
+
+  <!-- ===== LiDAR mast and RPLIDAR C1 ===== -->
+  <link name="lidar_mast">
+    <visual>
+      <geometry><cylinder radius="0.005" length="${lidar_z - plate_h - lidar_h/2}"/></geometry>
+      <material name="grey"/>
+    </visual>
+  </link>
+  <joint name="lidar_mast_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="lidar_mast"/>
+    <origin xyz="0 0 ${(lidar_z - lidar_h/2 + plate_h)/2}" rpy="0 0 0"/>
+  </joint>
+
+  <!-- laser_frame is the name the LiDAR driver and slam_toolbox expect -->
+  <link name="laser_frame">
+    <visual>
+      <geometry><cylinder radius="${lidar_r}" length="${lidar_h}"/></geometry>
+      <material name="black"/>
+    </visual>
+    <collision>
+      <geometry><cylinder radius="${lidar_r}" length="${lidar_h}"/></geometry>
+    </collision>
+    <xacro:cyl_inertia m="0.11" r="${lidar_r}" h="${lidar_h}"/>
+  </link>
+  <joint name="laser_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="laser_frame"/>
+    <origin xyz="0 0 ${lidar_z}" rpy="0 0 0"/>
+  </joint>
+
+  <!-- ===== Arm mount: where the SO-101 base will bolt on ===== -->
+  <link name="arm_mount">
+    <visual>
+      <geometry><box size="0.06 0.06 0.01"/></geometry>
+      <material name="red"/>
+    </visual>
+  </link>
+  <joint name="arm_mount_joint" type="fixed">
+    <parent link="chassis"/>
+    <child link="arm_mount"/>
+    <origin xyz="0.08 0 ${plate_z/2 + 0.005}" rpy="0 0 0"/>
+  </joint>
+
+</robot>
