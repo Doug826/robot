@@ -1,10 +1,10 @@
 # Home robot
 
 I am building a home robot, starting with a voice loop on my PC.
-Phase 1 records speech, transcribes it with Whisper, sends the text to Claude and speaks the reply through the PC.
-It also accepts typed messages and keeps a short conversation history.
-From the repository root, install the dependencies with `pip install -r pc/requirements.txt`, set `ANTHROPIC_API_KEY`, then run `python pc/voice_loop.py`.
-Press Enter to start recording and Enter again to stop, or type a message; `quit` exits.
-The first run downloads the speech model.
+The voice loop is hands-free: say "Robert" or "Hey Robert" and a question, and it transcribes your speech with Whisper, sends it to Claude and speaks the reply sentence by sentence with Piper, a local neural voice.
+It notices when you stop talking, takes follow-up questions for 15 seconds without the wake word, and stops if you say "Robert" or "stop" while it is talking.
+From the repository root, install the dependencies with `pip install -r pc/requirements.txt`, set `ANTHROPIC_API_KEY`, then run `python pc/voice_loop.py`; Ctrl+C quits.
+The first run downloads the speech model and the voice.
 I have also got a TurtleBot3 simulation map and Nav2 working; the saved map is in `docs/sim/`.
+A first robot model (URDF) is in `ros/robot_description`, and `python tools/check.py` checks everything that can be tested without the robot (see `REVIEW.md`).
 Next I plan to connect the voice loop to the robot's movement and extend the hardware build.
