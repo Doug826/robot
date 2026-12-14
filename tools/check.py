@@ -21,8 +21,13 @@ What it checks:
    readable.
 5. pc/requirements.txt is plain ASCII with pinned versions.
 6. No API key or other secret is committed.
+7. The Pico motor code (firmware/pico/motor.py), run on the PC with stand-in
+   pins: motors start stopped, stay within the speed and acceleration limits,
+   never drive both inputs of one channel at once, stop on S, on bad commands
+   and when commands stop arriving (the watchdog).
 """
 
+import importlib.util
 import py_compile
 import re
 import subprocess
@@ -217,6 +222,97 @@ def check_secrets(files: list) -> None:
             pass
 
 
+class _FakePWM:
+    def __init__(self, pin):
+        self.pin = pin
+        self.duty = None
+        self.hz = None
+
+    def freq(self, hz):
+        self.hz = hz
+
+    def duty_u16(self, duty):
+        assert isinstance(duty, int) and 0 <= duty <= 65535, duty
+        self.duty = duty
+
+
+class _FakePin:
+    OUT = 1
+
+    def __init__(self, n, mode=None, value=None):
+        self.n = n
+        self.level = value
+
+
+def check_firmware() -> None:
+    spec = importlib.util.spec_from_file_location("pico_motor", ROOT / "firmware/pico/motor.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.Pin, mod.PWM = _FakePin, _FakePWM
+    check(0 < mod.MAX_SPEED <= 1 and mod.ACCEL_PER_S > 0 and 0 < mod.WATCHDOG_S <= 1,
+          "firmware limits out of range (MAX_SPEED, ACCEL_PER_S, WATCHDOG_S)")
+
+    motors = [mod.Motor(2, 3), mod.Motor(4, 5)]
+    pwms = [p for m in motors for p in (m.a, m.b)]
+    check([p.pin.level for p in pwms] == [0, 0, 0, 0], "motor pins do not start low")
+    drive = mod.Drive(motors)
+    duties = lambda: [p.duty for p in pwms]
+    check(duties() == [0, 0, 0, 0], "motors do not start stopped")
+    full = mod.FULL_DUTY
+
+    problems = set()
+
+    def run(seconds, now, dt=0.02, cmd=None):
+        """Advance time, optionally resending cmd each step like the Pi would."""
+        prev = list(drive.speed)
+        for _ in range(int(round(seconds / dt))):
+            now += dt
+            if cmd:
+                drive.command(cmd, now)
+            drive.update(now, dt)
+            for m in motors:
+                if m.a.duty and m.b.duty:
+                    problems.add("both inputs of one channel driven at once")
+                if max(m.a.duty, m.b.duty) > mod.MAX_SPEED * full + 1:
+                    problems.add("duty above MAX_SPEED")
+            for p, s in zip(prev, drive.speed):
+                if abs(s) > abs(p) and abs(s - p) > mod.ACCEL_PER_S * dt + 1e-9:
+                    problems.add("speed rose faster than ACCEL_PER_S")
+            prev = list(drive.speed)
+        return now
+
+    now = run(1.0, 0.0)
+    check(duties() == [0, 0, 0, 0], "motors moved with no command")
+    check(drive.command("M 30 -30", now) == "OK", "M command refused")
+    now = run(1.0, now, cmd="M 30 -30")
+    d = int(0.3 * full + 0.5)
+    check(duties() == [d, 0, 0, d], f"M 30 -30 gave duties {duties()}")
+    now = run(1.0, now, cmd="M 100 -100")
+    m = int(mod.MAX_SPEED * full + 0.5)
+    check(duties() == [m, 0, 0, m], "M 100 -100 not held to MAX_SPEED")
+    drive.command("M -40 40", now)  # reversing cuts the power first
+    now += 0.02
+    drive.update(now, 0.02)
+    check(all(abs(x) <= mod.ACCEL_PER_S * 0.02 + 1e-9 for x in drive.speed),
+          "reversing did not cut the power first")
+    now = run(1.0, now, cmd="M -40 40")
+    d = int(0.4 * full + 0.5)
+    check(duties() == [0, d, d, 0], f"M -40 40 gave duties {duties()}")
+    now = run(mod.WATCHDOG_S + 0.1, now)  # commands stop arriving
+    check(duties() == [0, 0, 0, 0], "watchdog did not stop the motors")
+    now = run(1.0, now, cmd="M 20 20")
+    drive.command("S", now)
+    drive.update(now + 0.02, 0.02)
+    check(duties() == [0, 0, 0, 0], "S did not stop the motors")
+    for bad in ["M nan 0", "M inf 0", "M 10", "M a b", "X", "M 1 2 3"]:
+        check(drive.command(bad, now).startswith("ERR"), f"bad command accepted: {bad}")
+    now = run(1.0, now)
+    check(duties() == [0, 0, 0, 0], "a bad command moved the motors")
+    for problem in sorted(problems):
+        failures.append(problem)
+    check(not problems, "")
+
+
 def main() -> int:
     files = tracked_files()
     for name, step in [("Python compiles", lambda: check_python(files)),
@@ -224,7 +320,8 @@ def main() -> int:
                        ("ROS package files", check_package),
                        ("Simulation map", check_map),
                        ("PC requirements", check_requirements),
-                       ("No secrets", lambda: check_secrets(files))]:
+                       ("No secrets", lambda: check_secrets(files)),
+                       ("Pico motor code", check_firmware)]:
         before = len(failures)
         try:
             step()
